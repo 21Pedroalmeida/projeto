@@ -1,0 +1,564 @@
+from flask import Flask, request, jsonify, send_file
+from flask_cors import CORS
+from flask_jwt_extended import JWTManager, create_access_token, jwt_required, get_jwt_identity
+import sqlite3
+from datetime import datetime, timedelta
+import pandas as pd
+import io
+
+
+
+
+
+
+
+
+
+
+app = Flask(__name__)
+@app.route('/')
+def home():
+    return 'API rodando 🚀'
+
+app.config['JWT_SECRET_KEY'] = 'sua-chave-secreta-mude-em-producao'
+app.config['JWT_ACCESS_TOKEN_EXPIRES'] = timedelta(hours=8)
+
+CORS(app)
+jwt = JWTManager(app)
+
+DATABASE = 'sistema.db'
+
+def get_db():
+    conn = sqlite3.connect(DATABASE)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+def verificar_permissao(usuario_id, modulo, acao):
+    """Verifica se usuário tem permissão para realizar ação"""
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    # Admin tem todas permissões
+    cursor.execute("SELECT tipo FROM usuarios WHERE id = ?", (usuario_id,))
+    user = cursor.fetchone()
+    if user and user['tipo'] == 'admin':
+        return True
+    
+    # Verifica permissão específica
+    cursor.execute('''
+        SELECT * FROM permissoes 
+        WHERE usuario_id = ? AND modulo = ?
+    ''', (usuario_id, modulo))
+    
+    perm = cursor.fetchone()
+    conn.close()
+    
+    if not perm:
+        return False
+    
+    if acao == 'criar':
+        return perm['pode_criar'] == 1
+    elif acao == 'editar':
+        return perm['pode_editar'] == 1
+    elif acao == 'deletar':
+        return perm['pode_deletar'] == 1
+    elif acao == 'visualizar':
+        return perm['pode_visualizar'] == 1
+    
+    return False
+
+def log_atividade(usuario_id, acao, tabela, registro_id=None, detalhes=None):
+    """Registra atividade no log"""
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute('''
+        INSERT INTO logs (usuario, acao, tabela, registro_id, detalhes)
+        VALUES (?, ?, ?, ?, ?)
+    ''', (usuario_id, acao, tabela, registro_id, detalhes))
+    conn.commit()
+    conn.close()
+
+# ========== AUTENTICAÇÃO ==========
+@app.route('/api/login', methods=['POST'])
+def login():
+    data = request.json
+    username = data.get('username')
+    senha = data.get('password')
+    
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute('SELECT * FROM usuarios WHERE username = ? AND senha = ? AND ativo = 1', 
+                   (username, senha))
+    user = cursor.fetchone()
+    conn.close()
+    
+    if user:
+        access_token = create_access_token(identity=user['id'])
+        log_atividade(user['id'], 'LOGIN', 'usuarios')
+        return jsonify({
+            'token': access_token,
+            'user': {
+                'id': user['id'],
+                'nome': user['nome'],
+                'tipo': user['tipo']
+            }
+        }), 200
+    
+    return jsonify({'message': 'Credenciais inválidas'}), 401
+
+# ========== USUÁRIOS ==========
+@app.route('/api/usuarios', methods=['GET'])
+@jwt_required()
+def get_usuarios():
+    user_id = get_jwt_identity()
+    if not verificar_permissao(user_id, 'usuarios', 'visualizar'):
+        return jsonify({'message': 'Sem permissão'}), 403
+    
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute('SELECT id, nome, username, email, tipo, ativo, dataCriacao FROM usuarios')
+    usuarios = [dict(row) for row in cursor.fetchall()]
+    conn.close()
+    return jsonify(usuarios)
+
+@app.route('/api/usuarios', methods=['POST'])
+@jwt_required()
+def create_usuario():
+    user_id = get_jwt_identity()
+    if not verificar_permissao(user_id, 'usuarios', 'criar'):
+        return jsonify({'message': 'Sem permissão'}), 403
+    
+    data = request.json
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    try:
+        cursor.execute('''
+            INSERT INTO usuarios (nome, username, senha, email, tipo, ativo)
+            VALUES (?, ?, ?, ?, ?, ?)
+        ''', (data['nome'], data['username'], data['senha'], 
+              data.get('email'), data.get('tipo', 'usuario'), 
+              data.get('ativo', 1)))
+        
+        novo_id = cursor.lastrowid
+        conn.commit()
+        log_atividade(user_id, 'CREATE', 'usuarios', novo_id, f"Criado: {data['nome']}")
+        return jsonify({'id': novo_id, 'message': 'Usuário criado'}), 201
+    except sqlite3.IntegrityError:
+        return jsonify({'message': 'Username já existe'}), 400
+    finally:
+        conn.close()
+
+@app.route('/api/usuarios/<int:id>', methods=['PUT'])
+@jwt_required()
+def update_usuario(id):
+    user_id = get_jwt_identity()
+    if not verificar_permissao(user_id, 'usuarios', 'editar'):
+        return jsonify({'message': 'Sem permissão'}), 403
+    
+    data = request.json
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute('''
+        UPDATE usuarios
+        SET nome=?, username=?, email=?, tipo=?, ativo=?
+        WHERE id=?
+    ''', (data['nome'], data['username'], data.get('email'), 
+          data.get('tipo'), data.get('ativo'), id))
+    
+    if 'senha' in data and data['senha']:
+        cursor.execute('UPDATE usuarios SET senha=? WHERE id=?', (data['senha'], id))
+    
+    conn.commit()
+    conn.close()
+    log_atividade(user_id, 'UPDATE', 'usuarios', id, f"Atualizado: {data['nome']}")
+    return jsonify({'message': 'Usuário atualizado'}), 200
+
+@app.route('/api/usuarios/<int:id>', methods=['DELETE'])
+@jwt_required()
+def delete_usuario(id):
+    user_id = get_jwt_identity()
+    if not verificar_permissao(user_id, 'usuarios', 'deletar'):
+        return jsonify({'message': 'Sem permissão'}), 403
+    
+    if user_id == id:
+        return jsonify({'message': 'Não pode deletar seu próprio usuário'}), 400
+    
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute('DELETE FROM usuarios WHERE id=?', (id,))
+    conn.commit()
+    conn.close()
+    log_atividade(user_id, 'DELETE', 'usuarios', id)
+    return jsonify({'message': 'Usuário deletado'}), 200
+
+# ========== PERMISSÕES ==========
+@app.route('/api/permissoes/<int:usuario_id>', methods=['GET'])
+@jwt_required()
+def get_permissoes(usuario_id):
+    user_id = get_jwt_identity()
+    if not verificar_permissao(user_id, 'usuarios', 'visualizar'):
+        return jsonify({'message': 'Sem permissão'}), 403
+    
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute('SELECT * FROM permissoes WHERE usuario_id = ?', (usuario_id,))
+    permissoes = [dict(row) for row in cursor.fetchall()]
+    conn.close()
+    return jsonify(permissoes)
+
+@app.route('/api/permissoes/<int:usuario_id>', methods=['POST'])
+@jwt_required()
+def update_permissoes(usuario_id):
+    user_id = get_jwt_identity()
+    if not verificar_permissao(user_id, 'usuarios', 'editar'):
+        return jsonify({'message': 'Sem permissão'}), 403
+    
+    data = request.json
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    for perm in data:
+        cursor.execute('''
+            INSERT OR REPLACE INTO permissoes 
+            (usuario_id, modulo, pode_criar, pode_editar, pode_deletar, pode_visualizar)
+            VALUES (?, ?, ?, ?, ?, ?)
+        ''', (usuario_id, perm['modulo'], perm.get('pode_criar', 0),
+              perm.get('pode_editar', 0), perm.get('pode_deletar', 0),
+              perm.get('pode_visualizar', 1)))
+    
+    conn.commit()
+    conn.close()
+    log_atividade(user_id, 'UPDATE', 'permissoes', usuario_id)
+    return jsonify({'message': 'Permissões atualizadas'}), 200
+
+# ========== EQUIPAMENTOS ==========
+@app.route('/api/equipamentos', methods=['GET'])
+@jwt_required()
+def get_equipamentos():
+    user_id = get_jwt_identity()
+    if not verificar_permissao(user_id, 'equipamentos', 'visualizar'):
+        return jsonify({'message': 'Sem permissão'}), 403
+    
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute('SELECT * FROM equipamentos ORDER BY id DESC')
+    equipamentos = [dict(row) for row in cursor.fetchall()]
+    conn.close()
+    return jsonify(equipamentos)
+
+@app.route('/api/equipamentos', methods=['POST'])
+@jwt_required()
+def create_equipamento():
+    user_id = get_jwt_identity()
+    if not verificar_permissao(user_id, 'equipamentos', 'criar'):
+        return jsonify({'message': 'Sem permissão'}), 403
+    
+    data = request.json
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute('''
+        INSERT INTO equipamentos (nome, patrimonio, setor, status, dataAquisicao, 
+                                  valor, observacoes, responsavel, usuarioCriacao)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ''', (data['nome'], data.get('patrimonio'), data.get('setor'), 
+          data.get('status', 'Disponível'), data.get('dataAquisicao'),
+          data.get('valor', 0), data.get('observacoes'), 
+          data.get('responsavel'), user_id))
+    
+    equipamento_id = cursor.lastrowid
+    conn.commit()
+    conn.close()
+    log_atividade(user_id, 'CREATE', 'equipamentos', equipamento_id, f"Criado: {data['nome']}")
+    return jsonify({'id': equipamento_id, 'message': 'Equipamento criado'}), 201
+
+@app.route('/api/equipamentos/<int:id>', methods=['PUT'])
+@jwt_required()
+def update_equipamento(id):
+    user_id = get_jwt_identity()
+    if not verificar_permissao(user_id, 'equipamentos', 'editar'):
+        return jsonify({'message': 'Sem permissão'}), 403
+    
+    data = request.json
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute('''
+        UPDATE equipamentos
+        SET nome=?, patrimonio=?, setor=?, status=?, dataAquisicao=?, 
+            valor=?, observacoes=?, responsavel=?
+        WHERE id=?
+    ''', (data['nome'], data.get('patrimonio'), data.get('setor'),
+          data.get('status'), data.get('dataAquisicao'), data.get('valor'),
+          data.get('observacoes'), data.get('responsavel'), id))
+    conn.commit()
+    conn.close()
+    log_atividade(user_id, 'UPDATE', 'equipamentos', id, f"Atualizado: {data['nome']}")
+    return jsonify({'message': 'Equipamento atualizado'}), 200
+
+@app.route('/api/equipamentos/<int:id>', methods=['DELETE'])
+@jwt_required()
+def delete_equipamento(id):
+    user_id = get_jwt_identity()
+    if not verificar_permissao(user_id, 'equipamentos', 'deletar'):
+        return jsonify({'message': 'Sem permissão'}), 403
+    
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute('DELETE FROM equipamentos WHERE id=?', (id,))
+    conn.commit()
+    conn.close()
+    log_atividade(user_id, 'DELETE', 'equipamentos', id)
+    return jsonify({'message': 'Equipamento deletado'}), 200
+
+@app.route('/api/equipamentos/exportar', methods=['GET'])
+@jwt_required()
+def exportar_equipamentos():
+    user_id = get_jwt_identity()
+    if not verificar_permissao(user_id, 'equipamentos', 'visualizar'):
+        return jsonify({'message': 'Sem permissão'}), 403
+    
+    conn = get_db()
+    df = pd.read_sql_query('SELECT * FROM equipamentos', conn)
+    conn.close()
+    
+    output = io.BytesIO()
+    with pd.ExcelWriter(output, engine='openpyxl') as writer:
+        df.to_excel(writer, index=False, sheet_name='Equipamentos')
+    
+    output.seek(0)
+    log_atividade(user_id, 'EXPORT', 'equipamentos')
+    return send_file(output, 
+                     mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                     as_attachment=True, 
+                     download_name=f'equipamentos_{datetime.now().strftime("%Y%m%d")}.xlsx')
+
+@app.route('/api/equipamentos/importar', methods=['POST'])
+@jwt_required()
+def importar_equipamentos():
+    user_id = get_jwt_identity()
+    if not verificar_permissao(user_id, 'equipamentos', 'criar'):
+        return jsonify({'message': 'Sem permissão'}), 403
+    
+    if 'file' not in request.files:
+        return jsonify({'message': 'Nenhum arquivo enviado'}), 400
+    
+    file = request.files['file']
+    df = pd.read_excel(file)
+    
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    importados = 0
+    for _, row in df.iterrows():
+        try:
+            cursor.execute('''
+                INSERT INTO equipamentos (nome, patrimonio, setor, status, 
+                                         dataAquisicao, valor, observacoes, 
+                                         responsavel, usuarioCriacao)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (row.get('nome'), row.get('patrimonio'), row.get('setor'),
+                  row.get('status', 'Disponível'), row.get('dataAquisicao'),
+                  row.get('valor', 0), row.get('observacoes'),
+                  row.get('responsavel'), user_id))
+            importados += 1
+        except:
+            continue
+    
+    conn.commit()
+    conn.close()
+    log_atividade(user_id, 'IMPORT', 'equipamentos', None, f"{importados} registros")
+    return jsonify({'message': f'{importados} equipamentos importados'}), 200
+
+# ========== ALMOXARIFADO ==========
+@app.route('/api/almoxarifado', methods=['GET'])
+@jwt_required()
+def get_almoxarifado():
+    user_id = get_jwt_identity()
+    if not verificar_permissao(user_id, 'almoxarifado', 'visualizar'):
+        return jsonify({'message': 'Sem permissão'}), 403
+    
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute('SELECT * FROM almoxarifado ORDER BY id DESC')
+    items = [dict(row) for row in cursor.fetchall()]
+    conn.close()
+    return jsonify(items)
+
+@app.route('/api/almoxarifado', methods=['POST'])
+@jwt_required()
+def create_almoxarifado():
+    user_id = get_jwt_identity()
+    if not verificar_permissao(user_id, 'almoxarifado', 'criar'):
+        return jsonify({'message': 'Sem permissão'}), 403
+    
+    data = request.json
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute('''
+        INSERT INTO almoxarifado (item, quantidade, unidade, localizacao, 
+                                  estoqueMinimo, valorUnitario, usuarioCriacao)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+    ''', (data['item'], data.get('quantidade', 0), data.get('unidade'),
+          data.get('localizacao'), data.get('estoqueMinimo', 0),
+          data.get('valorUnitario', 0), user_id))
+    
+    item_id = cursor.lastrowid
+    conn.commit()
+    conn.close()
+    log_atividade(user_id, 'CREATE', 'almoxarifado', item_id, f"Criado: {data['item']}")
+    return jsonify({'id': item_id, 'message': 'Item criado'}), 201
+
+@app.route('/api/almoxarifado/<int:id>', methods=['PUT'])
+@jwt_required()
+def update_almoxarifado(id):
+    user_id = get_jwt_identity()
+    if not verificar_permissao(user_id, 'almoxarifado', 'editar'):
+        return jsonify({'message': 'Sem permissão'}), 403
+    
+    data = request.json
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute('''
+        UPDATE almoxarifado
+        SET item=?, quantidade=?, unidade=?, localizacao=?, 
+            estoqueMinimo=?, valorUnitario=?
+        WHERE id=?
+    ''', (data['item'], data.get('quantidade'), data.get('unidade'),
+          data.get('localizacao'), data.get('estoqueMinimo'),
+          data.get('valorUnitario'), id))
+    conn.commit()
+    conn.close()
+    log_atividade(user_id, 'UPDATE', 'almoxarifado', id, f"Atualizado: {data['item']}")
+    return jsonify({'message': 'Item atualizado'}), 200
+
+@app.route('/api/almoxarifado/<int:id>', methods=['DELETE'])
+@jwt_required()
+def delete_almoxarifado(id):
+    user_id = get_jwt_identity()
+    if not verificar_permissao(user_id, 'almoxarifado', 'deletar'):
+        return jsonify({'message': 'Sem permissão'}), 403
+    
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute('DELETE FROM almoxarifado WHERE id=?', (id,))
+    conn.commit()
+    conn.close()
+    log_atividade(user_id, 'DELETE', 'almoxarifado', id)
+    return jsonify({'message': 'Item deletado'}), 200
+
+# ========== AVISOS ==========
+@app.route('/api/avisos', methods=['GET'])
+@jwt_required()
+def get_avisos():
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute('SELECT * FROM avisos ORDER BY id DESC LIMIT 50')
+    avisos = [dict(row) for row in cursor.fetchall()]
+    conn.close()
+    return jsonify(avisos)
+
+@app.route('/api/avisos', methods=['POST'])
+@jwt_required()
+def create_aviso():
+    user_id = get_jwt_identity()
+    if not verificar_permissao(user_id, 'avisos', 'criar'):
+        return jsonify({'message': 'Sem permissão'}), 403
+    
+    data = request.json
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    cursor.execute('SELECT nome FROM usuarios WHERE id = ?', (user_id,))
+    usuario = cursor.fetchone()
+    
+    cursor.execute('''
+        INSERT INTO avisos (titulo, descricao, tipo, usuario, usuarioCriacao)
+        VALUES (?, ?, ?, ?, ?)
+    ''', (data['titulo'], data.get('descricao'), data.get('tipo', 'info'),
+          usuario['nome'], user_id))
+    
+    aviso_id = cursor.lastrowid
+    conn.commit()
+    conn.close()
+    log_atividade(user_id, 'CREATE', 'avisos', aviso_id, f"Criado: {data['titulo']}")
+    return jsonify({'id': aviso_id, 'message': 'Aviso criado'}), 201
+
+@app.route('/api/avisos/<int:id>', methods=['DELETE'])
+@jwt_required()
+def delete_aviso(id):
+    user_id = get_jwt_identity()
+    if not verificar_permissao(user_id, 'avisos', 'deletar'):
+        return jsonify({'message': 'Sem permissão'}), 403
+    
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute('DELETE FROM avisos WHERE id=?', (id,))
+    conn.commit()
+    conn.close()
+    log_atividade(user_id, 'DELETE', 'avisos', id)
+    return jsonify({'message': 'Aviso deletado'}), 200
+
+# ========== DASHBOARD ==========
+@app.route('/api/dashboard', methods=['GET'])
+@jwt_required()
+def get_dashboard():
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    # Estatísticas de equipamentos
+    cursor.execute('SELECT COUNT(*) FROM equipamentos')
+    total_equipamentos = cursor.fetchone()[0]
+    
+    cursor.execute('SELECT COUNT(*) FROM equipamentos WHERE status = "Disponível"')
+    disponiveis = cursor.fetchone()[0]
+    
+    cursor.execute('SELECT COUNT(*) FROM equipamentos WHERE status = "Em Uso"')
+    em_uso = cursor.fetchone()[0]
+    
+    cursor.execute('SELECT COUNT(*) FROM equipamentos WHERE status = "Manutenção"')
+    manutencao = cursor.fetchone()[0]
+    
+    # Itens com estoque baixo
+    cursor.execute('SELECT COUNT(*) FROM almoxarifado WHERE quantidade < estoqueMinimo')
+    estoque_baixo = cursor.fetchone()[0]
+    
+    conn.close()
+    
+    return jsonify({
+        'total_equipamentos': total_equipamentos,
+        'disponiveis': disponiveis,
+        'em_uso': em_uso,
+        'manutencao': manutencao,
+        'estoque_baixo': estoque_baixo
+    })
+
+# ========== LOGS ==========
+@app.route('/api/logs', methods=['GET'])
+@jwt_required()
+def get_logs():
+    user_id = get_jwt_identity()
+    # Apenas admin pode ver logs
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute('SELECT tipo FROM usuarios WHERE id = ?', (user_id,))
+    user = cursor.fetchone()
+    
+    if not user or user['tipo'] != 'admin':
+        return jsonify({'message': 'Sem permissão'}), 403
+    
+    cursor.execute('''
+        SELECT l.*, u.nome as usuario_nome 
+        FROM logs l
+        LEFT JOIN usuarios u ON l.usuario = u.id
+        ORDER BY l.id DESC
+        LIMIT 100
+    ''')
+    logs = [dict(row) for row in cursor.fetchall()]
+    conn.close()
+    return jsonify(logs)
+
+if __name__ == '__main__':
+    app.run(debug=True, port=5000)
+    
+    
+    

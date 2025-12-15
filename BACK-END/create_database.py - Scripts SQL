@@ -1,0 +1,293 @@
+import sqlite3
+from datetime import datetime
+
+def criar_banco_dados():
+    """
+    Script para criar todas as tabelas do sistema
+    """
+    conn = sqlite3.connect('sistema.db')
+    cursor = conn.cursor()
+    
+    print("🚀 Criando banco de dados...")
+    
+    # ========== TABELA DE USUÁRIOS ==========
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS usuarios (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            nome TEXT NOT NULL,
+            username TEXT UNIQUE NOT NULL,
+            senha TEXT NOT NULL,
+            email TEXT,
+            tipo TEXT DEFAULT 'usuario',
+            ativo INTEGER DEFAULT 1,
+            dataCriacao TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+    print("✅ Tabela 'usuarios' criada")
+    
+    # ========== TABELA DE EQUIPAMENTOS ==========
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS equipamentos (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            nome TEXT NOT NULL,
+            patrimonio TEXT UNIQUE,
+            setor TEXT,
+            status TEXT DEFAULT 'Disponível',
+            dataAquisicao TEXT,
+            valor REAL DEFAULT 0,
+            observacoes TEXT,
+            responsavel TEXT,
+            dataCriacao TEXT DEFAULT CURRENT_TIMESTAMP,
+            usuarioCriacao INTEGER,
+            FOREIGN KEY (usuarioCriacao) REFERENCES usuarios(id)
+        )
+    ''')
+    print("✅ Tabela 'equipamentos' criada")
+    
+    # ========== TABELA DE ALMOXARIFADO ==========
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS almoxarifado (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            item TEXT NOT NULL,
+            quantidade INTEGER DEFAULT 0,
+            unidade TEXT,
+            localizacao TEXT,
+            estoqueMinimo INTEGER DEFAULT 0,
+            valorUnitario REAL DEFAULT 0,
+            dataCriacao TEXT DEFAULT CURRENT_TIMESTAMP,
+            usuarioCriacao INTEGER,
+            FOREIGN KEY (usuarioCriacao) REFERENCES usuarios(id)
+        )
+    ''')
+    print("✅ Tabela 'almoxarifado' criada")
+    
+    # ========== TABELA DE AVISOS ==========
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS avisos (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            titulo TEXT NOT NULL,
+            descricao TEXT,
+            tipo TEXT DEFAULT 'info',
+            dataCriacao TEXT DEFAULT CURRENT_TIMESTAMP,
+            usuario TEXT,
+            usuarioCriacao INTEGER,
+            FOREIGN KEY (usuarioCriacao) REFERENCES usuarios(id)
+        )
+    ''')
+    print("✅ Tabela 'avisos' criada")
+    
+    # ========== TABELA DE LOGS ==========
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            usuario INTEGER,
+            acao TEXT,
+            tabela TEXT,
+            registro_id INTEGER,
+            detalhes TEXT,
+            data TEXT DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (usuario) REFERENCES usuarios(id)
+        )
+    ''')
+    print("✅ Tabela 'logs' criada")
+    
+    # ========== TABELA DE PERMISSÕES ==========
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS permissoes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            usuario_id INTEGER,
+            modulo TEXT NOT NULL,
+            pode_criar INTEGER DEFAULT 0,
+            pode_editar INTEGER DEFAULT 0,
+            pode_deletar INTEGER DEFAULT 0,
+            pode_visualizar INTEGER DEFAULT 1,
+            FOREIGN KEY (usuario_id) REFERENCES usuarios(id)
+        )
+    ''')
+    print("✅ Tabela 'permissoes' criada")
+    
+    conn.commit()
+    conn.close()
+    print("\n✨ Banco de dados criado com sucesso!")
+
+def inserir_dados_exemplo():
+    """
+    Insere dados de exemplo no banco
+    """
+    conn = sqlite3.connect('sistema.db')
+    cursor = conn.cursor()
+    
+    print("\n📦 Inserindo dados de exemplo...")
+    
+    # Usuário Admin
+    cursor.execute("SELECT * FROM usuarios WHERE username = 'admin'")
+    if not cursor.fetchone():
+        cursor.execute('''
+            INSERT INTO usuarios (nome, username, senha, tipo, email)
+            VALUES ('Administrador', 'admin', '123', 'admin', 'admin@sistema.com')
+        ''')
+        print("✅ Usuário admin criado (user: admin, senha: 123)")
+    
+    # Usuário comum
+    cursor.execute("SELECT * FROM usuarios WHERE username = 'usuario'")
+    if not cursor.fetchone():
+        cursor.execute('''
+            INSERT INTO usuarios (nome, username, senha, tipo, email)
+            VALUES ('Usuário Teste', 'usuario', '123', 'usuario', 'usuario@sistema.com')
+        ''')
+        print("✅ Usuário comum criado (user: usuario, senha: 123)")
+    
+    # Equipamentos de exemplo
+    equipamentos_exemplo = [
+        ('Notebook Dell Latitude', 'PAT001', 'TI', 'Disponível', '2024-01-15', 3500.00, 'i5 8GB RAM', 'João Silva'),
+        ('Monitor LG 24"', 'PAT002', 'TI', 'Em Uso', '2024-02-10', 800.00, '24 polegadas Full HD', 'Maria Santos'),
+        ('Impressora HP', 'PAT003', 'Administrativo', 'Manutenção', '2023-11-20', 1200.00, 'Precisa trocar toner', ''),
+        ('Mesa de Escritório', 'PAT004', 'RH', 'Disponível', '2024-03-05', 450.00, 'Mesa em L', ''),
+        ('Cadeira Ergonômica', 'PAT005', 'TI', 'Em Uso', '2024-01-30', 600.00, 'Ajuste de altura', 'Carlos Lima'),
+    ]
+    
+    for eq in equipamentos_exemplo:
+        cursor.execute('''
+            INSERT OR IGNORE INTO equipamentos 
+            (nome, patrimonio, setor, status, dataAquisicao, valor, observacoes, responsavel, usuarioCriacao)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+        ''', eq)
+    
+    print(f"✅ {len(equipamentos_exemplo)} equipamentos de exemplo inseridos")
+    
+    # Itens de almoxarifado de exemplo
+    almoxarifado_exemplo = [
+        ('Papel A4', 50, 'Resma', 'Sala 101 - Prateleira A', 10, 25.00),
+        ('Caneta Azul', 200, 'UN', 'Sala 101 - Gaveta 2', 50, 1.50),
+        ('Grampeador', 15, 'UN', 'Sala 101 - Prateleira B', 5, 12.00),
+        ('Toner HP LaserJet', 3, 'UN', 'Sala 102 - Armário', 2, 180.00),
+        ('Pasta Suspensa', 100, 'UN', 'Sala 101 - Prateleira C', 20, 3.50),
+    ]
+    
+    for item in almoxarifado_exemplo:
+        cursor.execute('''
+            INSERT OR IGNORE INTO almoxarifado 
+            (item, quantidade, unidade, localizacao, estoqueMinimo, valorUnitario, usuarioCriacao)
+            VALUES (?, ?, ?, ?, ?, ?, 1)
+        ''', item)
+    
+    print(f"✅ {len(almoxarifado_exemplo)} itens de almoxarifado inseridos")
+    
+    # Avisos de exemplo
+    avisos_exemplo = [
+        ('Sistema em Manutenção', 'O sistema ficará em manutenção no domingo das 8h às 12h', 'alerta'),
+        ('Novo Equipamento', 'Chegaram novos notebooks Dell para o setor de TI', 'info'),
+        ('Estoque Baixo', 'Atenção: Toner HP está acabando!', 'alerta'),
+    ]
+    
+    for aviso in avisos_exemplo:
+        cursor.execute('''
+            INSERT INTO avisos (titulo, descricao, tipo, usuario, usuarioCriacao)
+            VALUES (?, ?, ?, 'Administrador', 1)
+        ''', aviso)
+    
+    print(f"✅ {len(avisos_exemplo)} avisos inseridos")
+    
+    # Permissões padrão para admin
+    modulos = ['equipamentos', 'almoxarifado', 'avisos', 'usuarios']
+    for modulo in modulos:
+        cursor.execute('''
+            INSERT OR IGNORE INTO permissoes 
+            (usuario_id, modulo, pode_criar, pode_editar, pode_deletar, pode_visualizar)
+            VALUES (1, ?, 1, 1, 1, 1)
+        ''', (modulo,))
+    
+    print(f"✅ Permissões do admin configuradas")
+    
+    conn.commit()
+    conn.close()
+    print("\n🎉 Dados de exemplo inseridos com sucesso!")
+
+def exportar_dados():
+    """
+    Exporta todos os dados para SQL
+    """
+    conn = sqlite3.connect('sistema.db')
+    cursor = conn.cursor()
+    
+    with open('backup.sql', 'w', encoding='utf-8') as f:
+        for linha in conn.iterdump():
+            f.write('%s\n' % linha)
+    
+    conn.close()
+    print("✅ Backup exportado para 'backup.sql'")
+
+def visualizar_dados():
+    """
+    Exibe um resumo dos dados do banco
+    """
+    conn = sqlite3.connect('sistema.db')
+    cursor = conn.cursor()
+    
+    print("\n" + "="*50)
+    print("📊 RESUMO DO BANCO DE DADOS")
+    print("="*50)
+    
+    # Usuários
+    cursor.execute("SELECT COUNT(*) FROM usuarios")
+    total_usuarios = cursor.fetchone()[0]
+    print(f"\n👥 Usuários: {total_usuarios}")
+    
+    cursor.execute("SELECT id, nome, username, tipo FROM usuarios")
+    for user in cursor.fetchall():
+        print(f"   - {user[1]} (@{user[2]}) - Tipo: {user[3]}")
+    
+    # Equipamentos
+    cursor.execute("SELECT COUNT(*) FROM equipamentos")
+    total_equipamentos = cursor.fetchone()[0]
+    print(f"\n📦 Equipamentos: {total_equipamentos}")
+    
+    cursor.execute("SELECT status, COUNT(*) FROM equipamentos GROUP BY status")
+    for status in cursor.fetchall():
+        print(f"   - {status[0]}: {status[1]}")
+    
+    # Almoxarifado
+    cursor.execute("SELECT COUNT(*) FROM almoxarifado")
+    total_almox = cursor.fetchone()[0]
+    print(f"\n🗄️  Almoxarifado: {total_almox} itens")
+    
+    cursor.execute("SELECT item, quantidade FROM almoxarifado WHERE quantidade < estoqueMinimo")
+    itens_baixos = cursor.fetchall()
+    if itens_baixos:
+        print(f"   ⚠️  Itens com estoque baixo:")
+        for item in itens_baixos:
+            print(f"      - {item[0]}: {item[1]} unidades")
+    
+    # Avisos
+    cursor.execute("SELECT COUNT(*) FROM avisos")
+    total_avisos = cursor.fetchone()[0]
+    print(f"\n📢 Avisos: {total_avisos}")
+    
+    # Logs
+    cursor.execute("SELECT COUNT(*) FROM logs")
+    total_logs = cursor.fetchone()[0]
+    print(f"\n📝 Logs de Atividade: {total_logs}")
+    
+    print("\n" + "="*50 + "\n")
+    
+    conn.close()
+
+if __name__ == "__main__":
+    print("="*50)
+    print("🎯 SISTEMA DE CADASTRO - SETUP DO BANCO DE DADOS")
+    print("="*50)
+    
+    # Criar estrutura
+    criar_banco_dados()
+    
+    # Inserir dados de exemplo
+    inserir_dados_exemplo()
+    
+    # Visualizar resumo
+    visualizar_dados()
+    
+    print("✨ Setup completo! Agora você pode iniciar o backend Flask.")
+    print("\nPara iniciar o sistema:")
+    print("1. Execute: python app.py")
+    print("2. Acesse: http://localhost:3000")
+    print("3. Login: admin / 123")
